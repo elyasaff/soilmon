@@ -286,25 +286,27 @@ def band_polygon(x, lo, hi):
     return xs, ys
 
 
-def stepped_fig(df, cfg, kinds, title, unit, height=540):
+def stepped_fig(df, cfg, kinds, title, unit, height=540, steps=None, hourly_days=None):
     """One chart holding every time step (and sensor type); page buttons (stepped_controls) pick what shows.
     kinds: list of (column prefix, kind key, sensor name for labels or None)."""
     pc = cfg.get("plots", {})
-    raw_days, hourly_days = pc.get("raw_days", 14), pc.get("hourly_days", 60)
+    steps = steps or TIME_STEPS
+    raw_days, hourly_days = pc.get("raw_days", 14), hourly_days or pc.get("hourly_days", 60)
     end = df.index.max()
     fig = go.Figure()
-    for si, (step, rule) in enumerate(TIME_STEPS):
+    for si, (step, rule) in enumerate(steps):
         for ki, (prefix, kind, sensor) in enumerate(kinds):
             cols = sensor_cols(df, prefix, cfg)
             names = [c for c, _, _ in cols]
             if not names:
                 continue
             if rule is None:
-                part = with_gaps(df.loc[df.index >= end - pd.Timedelta(days=raw_days), names], cfg["cleaning"]["max_gap_minutes"])
+                part = with_gaps(df.loc[df.index >= end - pd.Timedelta(days=raw_days), names], cfg["cleaning"]["max_gap_minutes"]).round(2)
                 mean = part; mn = mx = cnt = complete = None
             else:
                 part = df.loc[df.index >= end - pd.Timedelta(days=hourly_days)] if rule == "1h" else df
                 mean, mn, mx, cnt, complete = aggregate(part, names, rule, cfg)
+                mean, mn, mx = mean.round(2), mn.round(2), mx.round(2)
                 mid = period_mid(mean.index, rule)
                 plabel = period_labels(mean.index, rule)
             for c, lab, dv in cols:
@@ -348,9 +350,11 @@ def rh_fig(df, cfg):
     return stepped_fig(df, cfg, [("RH", "RH", None)], "Soil-air relative humidity by depth (SHT)", "%", 500)
 
 
-def stepped_controls(cid, kind_buttons=None):
+def stepped_controls(cid, kind_buttons=None, steps=None):
     """Buttons above a stepped_fig chart and the script that drives it. kind_buttons: [(key, label)] or None."""
-    steps = "".join(f'<button data-step="{i}">{n}</button>' for i, (n, _) in enumerate(TIME_STEPS))
+    step_list = steps or TIME_STEPS
+    band_ok = [i for i, (_, r) in enumerate(step_list) if r in ("1D", "W-MON", "MS")]
+    steps = "".join(f'<button data-step="{i}">{n}</button>' for i, (n, _) in enumerate(step_list))
     kinds = ""
     first = "ALL"
     if kind_buttons:
@@ -366,7 +370,7 @@ def stepped_controls(cid, kind_buttons=None):
     after = """
 <script>
 (function () {
-  var cid = '%CID%', gd = document.getElementById(cid), step = 0, kind = '%FIRST%', band = false;
+  var cid = '%CID%', gd = document.getElementById(cid), step = 0, kind = '%FIRST%', band = false, bandOk = %BANDOK%;
   function apply() {
     if (!gd || !gd.data) return;
     var vis = [], dash = [];
@@ -376,12 +380,27 @@ def stepped_controls(cid, kind_buttons=None):
       dash.push(m.band ? 'solid' : (kind === 'Both' && m.kind === 'SHT') ? 'dot' : (m.air ? 'dash' : 'solid'));
     });
     Plotly.restyle(gd, {visible: vis, 'line.dash': dash});
-    Plotly.relayout(gd, {'xaxis.autorange': true, 'yaxis.autorange': true});
+    // x range = the data shown (event lines elsewhere in time must not stretch it)
+    var lo = null, hi = null;
+    var fd = gd._fullData || [];   // decoded copy (gd.data may hold base64-packed arrays)
+    gd.data.forEach(function (t, i) {
+      var f = fd[i];
+      if (!vis[i] || (t.meta || {}).band || !f || !f.x || !f.y) return;
+      for (var k = 0; k < f.x.length; k++) {
+        var v = f.x[k], y = f.y[k];
+        if (v === null || v === undefined || y === null || y === undefined || Number.isNaN(y)) continue;
+        if (lo === null || v < lo) lo = v; if (hi === null || v > hi) hi = v;
+      }
+    });
+    var lay = {'yaxis.autorange': true};
+    if (lo !== null && lo !== hi) lay['xaxis.range'] = [lo, hi]; else lay['xaxis.autorange'] = true;
+    Plotly.relayout(gd, lay);
     document.querySelectorAll('#' + cid + '-c button').forEach(function (b) {
       b.classList.toggle('on', (b.dataset.step !== undefined && +b.dataset.step === step) || b.dataset.kind === kind);
     });
-    document.getElementById(cid + '-b').disabled = step < 2;
-    document.getElementById(cid + '-bl').style.opacity = step < 2 ? 0.4 : 1;
+    var noBand = bandOk.indexOf(step) < 0;
+    document.getElementById(cid + '-b').disabled = noBand;
+    document.getElementById(cid + '-bl').style.opacity = noBand ? 0.4 : 1;
   }
   document.querySelectorAll('#' + cid + '-c button').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -392,7 +411,7 @@ def stepped_controls(cid, kind_buttons=None):
   document.getElementById(cid + '-b').addEventListener('change', function (e) { band = e.target.checked; apply(); });
   window.addEventListener('load', apply);
 })();
-</script>""".replace("%CID%", cid).replace("%FIRST%", first)
+</script>""".replace("%CID%", cid).replace("%FIRST%", first).replace("%BANDOK%", str(band_ok))
     return dict(div_id=cid, before=before, after=after)
 
 
@@ -635,11 +654,74 @@ def latest_table(df, cfg):
             + "".join(rows) + "</table>")
 
 
+PAGE_CSS = """
+body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:1500px;margin:24px auto;padding:0 16px;color:#222}
+h1{font-weight:500;margin-bottom:4px} .sub{color:#666;margin-top:0} a{color:#1f77b4}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+table{border-collapse:collapse;font-size:14px} td,th{padding:4px 10px;border-bottom:1px solid #ddd;text-align:right}
+td:first-child,th:first-child{text-align:left} li.bad{color:#b00020} li.ok{color:#2e7d32}
+ul.status{padding-left:20px}
+details{margin:8px 0 24px} .fig{margin:12px 0}
+.ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 -4px;font-size:13px}
+.ctrl .lab{color:#666;margin:0 4px 0 12px} .ctrl .lab:first-child{margin-left:0}
+.ctrl button{border:1px solid #ccc;background:#fff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:13px}
+.ctrl button.on{background:#1f77b4;color:#fff;border-color:#1f77b4} .ctrl .note{color:#888;font-size:12px;margin-left:12px}
+@media(max-width:800px){body{margin:12px auto;padding:0 8px} h1{font-size:22px} .grid{grid-template-columns:1fr}
+ .ctrl{margin-bottom:6px} .ctrl button{padding:5px 12px;font-size:14px}
+ .ctrl .note{display:block;width:100%;margin-left:0;line-height:1.4} .modebar{display:none!important}
+ table{font-size:12px} td,th{padding:3px 5px}}
+"""
+
+PHONE_SCRIPT = """
+<script>
+// On phones a finger drag should scroll the page, not zoom the chart; zoom with a pinch.
+window.addEventListener('load', function () {
+  if (window.innerWidth >= 800) return;
+  document.querySelectorAll('.js-plotly-plot').forEach(function (gd) {
+    var t = (gd.layout.title && gd.layout.title.text) || '';
+    Plotly.relayout(gd, {dragmode: false, 'legend.font.size': 10, 'title.font.size': 14,
+                         'title.text': t.replace(/ *[(·].*$/, ''), 'margin.l': 45, 'margin.r': 10});
+    gd.data.forEach(function (tr, i) { if (tr.type === 'contour') Plotly.restyle(gd, {'colorbar.thickness': 10}, [i]); });
+  });
+});
+</script>"""
+
+
+def render_figs(figs, plotlyjs):
+    """figs: (figure, sits beside the next one?, optional dict(div_id, before, after)) in display order."""
+    blocks, pending = [], None
+    for i, entry in enumerate(figs):
+        f, pair = entry[0], entry[1]
+        extra = entry[2] if len(entry) > 2 else {}
+        h = f.to_html(full_html=False, include_plotlyjs=(plotlyjs if i == 0 else False), div_id=extra.get("div_id"),
+                      config={"displaylogo": False, "responsive": True})
+        h = extra.get("before", "") + h + extra.get("after", "")
+        if pair:
+            pending = h
+        elif pending is not None:
+            blocks.append(f'<div class="grid fig"><div>{pending}</div><div>{h}</div></div>')
+            pending = None
+        else:
+            blocks.append(f'<div class="fig">{h}</div>')
+    return "".join(blocks)
+
+
+def page(cfg, title, header, body):
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>{PAGE_CSS}</style></head><body>
+<h1>{cfg['site']['name']}</h1>
+{header}
+{body}
+{PHONE_SCRIPT}
+</body></html>"""
+
+
 def build_report(df, log, cfg, days=None):
     full = df
     if days:
         df = df[df.index >= df.index.max() - pd.Timedelta(days=days)]
-    # (figure, sits beside the next one?) in display order
     t_map, rh_map = depth_time_fig(df, cfg), rh_depth_time_fig(df, cfg)
     figs = [(temperature_fig(df, cfg), False, stepped_controls("tempfig", [("DS", "DS18B20"), ("SHT", "SHT"), ("Both", "Both")]))]
     if t_map is not None:
@@ -659,61 +741,51 @@ def build_report(df, log, cfg, days=None):
         f"<li class='{'bad' if bad else 'ok'}'><b>{k}:</b> {v}</li>" for k, v, bad in alerts)
     log_nz = log[log.removed > 0]
     log_html = log_nz.to_html(index=False, border=0) if len(log_nz) else "<p>Nothing removed.</p>"
-    blocks, pending = [], None
-    for i, entry in enumerate(figs):
-        f, pair = entry[0], entry[1]
-        extra = entry[2] if len(entry) > 2 else {}
-        h = f.to_html(full_html=False, include_plotlyjs=(i == 0), div_id=extra.get("div_id"),
-                      config={"displaylogo": False, "responsive": True})
-        h = extra.get("before", "") + h + extra.get("after", "")
-        if pair:
-            pending = h
-        elif pending is not None:
-            blocks.append(f'<div class="grid fig"><div>{pending}</div><div>{h}</div></div>')
-            pending = None
-        else:
-            blocks.append(f'<div class="fig">{h}</div>')
     generated = dt.datetime.now().strftime("%d %b %Y %H:%M")
     span = f"{df.index.min():%d %b %Y %H:%M} – {df.index.max():%d %b %Y %H:%M}"
-    html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{cfg['site']['name']} – report</title>
-<style>
-body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:1500px;margin:24px auto;padding:0 16px;color:#222}}
-@media(max-width:800px){{body{{margin:12px auto;padding:0 8px}} h1{{font-size:22px}} .ctrl{{margin-bottom:6px}} .ctrl .note{{display:block;width:100%;margin-left:0;line-height:1.4}} .modebar{{display:none!important}} table{{font-size:12px}} td,th{{padding:3px 5px}}}}
-h1{{font-weight:500;margin-bottom:4px}} .sub{{color:#666;margin-top:0}}
-.grid{{display:grid;grid-template-columns:1fr 1fr;gap:24px}} @media(max-width:800px){{.grid{{grid-template-columns:1fr}}}}
-table{{border-collapse:collapse;font-size:14px}} td,th{{padding:4px 10px;border-bottom:1px solid #ddd;text-align:right}}
-td:first-child,th:first-child{{text-align:left}} li.bad{{color:#b00020}} li.ok{{color:#2e7d32}}
-details{{margin:8px 0 24px}} .fig{{margin:12px 0}}
-.ctrl{{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 -4px;font-size:13px}}
-.ctrl .lab{{color:#666;margin:0 4px 0 12px}} .ctrl .lab:first-child{{margin-left:0}}
-.ctrl button{{border:1px solid #ccc;background:#fff;border-radius:4px;padding:3px 10px;cursor:pointer;font-size:13px}}
-.ctrl button.on{{background:#1f77b4;color:#fff;border-color:#1f77b4}} .ctrl .note{{color:#888;font-size:12px;margin-left:12px}}
-</style></head><body>
-<h1>{cfg['site']['name']}</h1>
-<p class="sub">Data {span} (logger clock, UTC+{cfg['source']['utc_offset_hours']}) · {len(df):,} readings · generated {generated}</p>
+    header = f"""<p class="sub">Data {span} (logger clock, UTC+{cfg['source']['utc_offset_hours']}) · {len(df):,} readings · generated {generated} · <a href="m.html">phone version</a></p>
 <div class="grid"><div><h3>Checks</h3><ul>{alert_html}</ul></div>
 <div><h3>Latest values</h3>{latest_table(full, cfg)}</div></div>
-<details><summary>What the cleaning removed</summary>{log_html}</details>
-{''.join(blocks)}
-<script>
-// On phones a finger drag should scroll the page, not zoom the chart; zoom with the toolbar or pinch.
-window.addEventListener('load', function () {{
-  if (window.innerWidth >= 800) return;
-  document.querySelectorAll('.js-plotly-plot').forEach(function (gd) {{
-    var t = (gd.layout.title && gd.layout.title.text) || '';
-    Plotly.relayout(gd, {{dragmode: false, 'legend.font.size': 10, 'title.font.size': 14,
-                         'title.text': t.replace(/ *[(·].*$/, ''), 'margin.l': 45, 'margin.r': 10}});
-    gd.data.forEach(function (tr, i) {{ if (tr.type === 'contour') Plotly.restyle(gd, {{'colorbar.thickness': 10}}, [i]); }});
-  }});
-}});
-</script>
-</body></html>"""
+<details><summary>What the cleaning removed</summary>{log_html}</details>"""
+    html = page(cfg, f"{cfg['site']['name']} – report", header, render_figs(figs, True))
     REPORTS.mkdir(exist_ok=True)
     latest = REPORTS / "latest.html"
     latest.write_text(html, encoding="utf-8")
     return latest
+
+
+PHONE_STEPS = [("3 days", "1h"), ("Daily", "1D"), ("Weekly", "W-MON"), ("Monthly", "MS")]
+
+
+def build_phone(df, log, cfg):
+    """Short page for phones: status, latest values, temperature and humidity (hourly or coarser) and the two colour maps.
+    Plotly is loaded from its CDN, so after the first visit only the data is downloaded."""
+    t = stepped_fig(df, cfg, [("T_DS", "DS", None)], "Temperature by depth (DS18B20)", "°C", 460,
+                    steps=PHONE_STEPS, hourly_days=3)
+    rh = stepped_fig(df, cfg, [("RH", "RH", None)], "Soil-air relative humidity by depth (SHT)", "%", 440,
+                     steps=PHONE_STEPS, hourly_days=3)
+    figs = [(t, False, stepped_controls("ptemp", steps=PHONE_STEPS))]
+    t_map, rh_map = depth_time_fig(df, cfg), rh_depth_time_fig(df, cfg)
+    if t_map is not None:
+        figs.append((t_map, False))
+    figs.append((rh, False, stepped_controls("prh", steps=PHONE_STEPS)))
+    if rh_map is not None:
+        figs.append((rh_map, False))
+    alerts = checks(df, log, cfg)
+    keep = [a for a in alerts if a[2] or a[0] == "Last reading" or a[1].endswith(")") and " V " in a[1]]
+    bad = [a for a in alerts if a[2]]
+    status = "".join(f"<li class='{'bad' if b else 'ok'}'><b>{k}:</b> {v}</li>" for k, v, b in keep)
+    verdict = ("<p class='sub' style='color:#b00020'><b>Needs attention</b></p>" if bad
+               else "<p class='sub' style='color:#2e7d32'><b>All checks OK</b></p>")
+    generated = dt.datetime.now().strftime("%d %b %H:%M")
+    header = f"""<p class="sub">Updated {generated} · <a href="latest.html">full report</a></p>
+{verdict}<ul class="status">{status}</ul>
+<h3>Latest values</h3>{latest_table(df, cfg)}"""
+    html = page(cfg, f"{cfg['site']['name']} – phone", header, render_figs(figs, "cdn"))
+    REPORTS.mkdir(exist_ok=True)
+    out = REPORTS / "m.html"
+    out.write_text(html, encoding="utf-8")
+    return out
 
 
 # ---------------------------------------------------------------- main
@@ -744,7 +816,9 @@ def main():
     df.to_csv(DATA / "clean.csv", date_format="%Y-%m-%d %H:%M:%S")
     log.to_csv(DATA / "cleaning_log.csv", index=False)
     report = build_report(df, log, cfg, a.days)
+    phone = build_phone(df, log, cfg)
     print(f"Report: {report}")
+    print(f"Phone page: {phone}")
     if not a.no_open:
         webbrowser.open(report.as_uri())
 
