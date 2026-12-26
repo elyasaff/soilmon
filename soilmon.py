@@ -70,10 +70,9 @@ def download(cfg):
     url = os.environ.get("SOILMON_URL") or src["url"]
     user = os.environ.get("SOILMON_USER") or src.get("username", "")
     password = os.environ.get("SOILMON_PASSWORD") or src.get("password", "")
-    if not user or not password:
-        sys.exit("No server user name/password: set them in config.toml or in SOILMON_USER / SOILMON_PASSWORD.")
-    print("Downloading ...")
-    r = requests.get(url, auth=(user, password), timeout=120)
+    auth = (user, password) if user and password else None   # no login set = download without one
+    print("Downloading ..." + ("" if auth else " (no login)"))
+    r = requests.get(url, auth=auth, timeout=120)
     r.raise_for_status()
     head = r.content[:2000].decode("utf-8", errors="replace")
     if src["time_column"] not in head.splitlines()[0]:
