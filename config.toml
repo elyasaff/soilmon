@@ -1,0 +1,51 @@
+# soilmon configuration – Be'er Milka deep soil profile logger
+# Edit this file, not the code, when sensors, depths or rules change.
+
+[source]
+url = "https://opendigienvlab.pythonanywhere.com/il.ac.bgu.levintal_systems_under_development_867648049106147_SoilTempRH_A_1536.qo"
+username = ""                          # leave empty here; GitHub reads it from the SOILMON_USER secret
+password = ""                          # leave empty here; GitHub reads it from the SOILMON_PASSWORD secret
+min_minutes_between_downloads = 5      # the server allows one download per 5 minutes
+time_column = "Time"
+time_format = "%H:%M:%S %d/%m/%Y"
+utc_offset_hours = 2                   # logger clock offset from UTC (lab convention: fixed UTC+2) – to be confirmed
+
+[site]
+name = "Be'er Milka deep soil profile"
+start = "2026-11-30 14:00"             # readings before this are pre-installation and are dropped
+
+# Sensor pair i (ds{i}_T, sht{i}_T, sht{i}_RH) sits at depths[i-1]. Use "air" for the air pair, numbers in cm.
+[sensors]
+depths = ["air", 5, 10, 20, 35, 50, 75, 100]
+
+[cleaning]
+temp_range = [-10.0, 70.0]             # °C; readings outside are removed
+rh_range = [0.0, 100.5]                # %; readings outside are removed
+spike_window = 7                       # readings in the running median
+spike_temp = 5.0                       # °C away from the running median = spike
+spike_rh = 20.0                        # % away from the running median = spike
+expected_per_day = 144                 # one reading every 10 minutes
+max_gap_minutes = 30                   # longer than this without readings = a gap (the line breaks)
+
+[alerts]
+max_hours_since_last_reading = 2
+min_battery_volts = 3.5
+max_removed_percent = 5.0
+
+[plots]
+# voltage_range = [3.9, 4.3]           # fixed voltage axis (V); leave commented out for automatic
+# raw_days = 14                         # how far back the '10 min' view of the temperature chart goes
+# hourly_days = 60                      # how far back the 'Hourly' view goes
+
+# Things that happened in the field; drawn as vertical lines on the charts.
+[[events]]
+time = "2026-11-30 14:00"
+text = "installed"
+
+[[events]]
+time = "2026-12-12 12:00"
+text = "air sensors into radiation shield"
+
+[[events]]
+time = "2026-12-17 06:00"
+text = "rain (night 16–17 Dec)"
