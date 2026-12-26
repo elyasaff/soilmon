@@ -43,6 +43,8 @@ jobs:
         run: |
           mkdir -p site
           cp reports/latest.html site/index.html
+          cp reports/latest.html site/latest.html
+          cp reports/m.html site/m.html
 
       - uses: actions/upload-pages-artifact@v3
         with:
