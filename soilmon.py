@@ -423,12 +423,13 @@ def depth_time_fig(df, cfg, prefix="T_DS", title="Soil temperature by depth and 
                   annotation_text="raft base ≈ 50 cm", annotation_position="bottom right",
                   annotation_bgcolor="rgba(255,255,255,0.8)")
     fig.update_yaxes(autorange="reversed", tickvals=list(zs), title="depth (cm)")
+    fig.update_xaxes(range=[daily.index.min() - pd.Timedelta(hours=12), daily.index.max() + pd.Timedelta(hours=12)])
     add_events(fig, cfg, daily.index.min(), daily.index.max())
     fig = base_layout(fig, title, "depth (cm)", 480)
-    fig.update_layout(margin=dict(b=70))
-    fig.add_annotation(xref="paper", yref="paper", x=0, y=-0.17, showarrow=False, xanchor="left",
+    fig.update_layout(margin=dict(b=80))
+    fig.add_annotation(xref="paper", yref="paper", x=0, y=-0.2, showarrow=False, xanchor="left", align="left",
                        font=dict(size=11, color="gray"),
-                       text=f"Lines are {what} every {step:g} {unit}. Between sensor depths the values are interpolated; blank = no complete day.")
+                       text=f"Lines are {what} every {step:g} {unit}.<br>Interpolated between sensor depths; blank = no complete day.")
     return fig
 
 
@@ -536,7 +537,7 @@ def daily_swing_fig(df, cfg):
                  dict(label="Both", method="update", args=[{"visible": show(("T_SHT", "T_DS")), "line.dash": both}])])])
     ticks = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50]
     fig.update_yaxes(type="log", tickvals=ticks, ticktext=[f"{t:g}" for t in ticks], minor=dict(showgrid=False))
-    fig.add_annotation(xref="paper", yref="paper", x=0, y=-0.2, showarrow=False, xanchor="left",
+    fig.add_annotation(xref="paper", yref="paper", x=0, y=-0.2, showarrow=False, xanchor="left", align="left",
                        font=dict(size=11, color="gray"),
                        text="Size of each day's 24-hour wave (sine fit, seasonal trend removed). Below ~0.02 °C it is sensor noise.")
     return base_layout(fig, "Daily swing by depth", "°C peak to peak (log scale)", 460).update_layout(
@@ -675,9 +676,11 @@ def build_report(df, log, cfg, days=None):
     generated = dt.datetime.now().strftime("%d %b %Y %H:%M")
     span = f"{df.index.min():%d %b %Y %H:%M} – {df.index.max():%d %b %Y %H:%M}"
     html = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{cfg['site']['name']} – report</title>
 <style>
 body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:1500px;margin:24px auto;padding:0 16px;color:#222}}
+@media(max-width:800px){{body{{margin:12px auto;padding:0 8px}} h1{{font-size:22px}} .ctrl{{margin-bottom:6px}} .ctrl .note{{display:block;width:100%;margin-left:0;line-height:1.4}} .modebar{{display:none!important}} table{{font-size:12px}} td,th{{padding:3px 5px}}}}
 h1{{font-weight:500;margin-bottom:4px}} .sub{{color:#666;margin-top:0}}
 .grid{{display:grid;grid-template-columns:1fr 1fr;gap:24px}} @media(max-width:800px){{.grid{{grid-template-columns:1fr}}}}
 table{{border-collapse:collapse;font-size:14px}} td,th{{padding:4px 10px;border-bottom:1px solid #ddd;text-align:right}}
@@ -694,6 +697,18 @@ details{{margin:8px 0 24px}} .fig{{margin:12px 0}}
 <div><h3>Latest values</h3>{latest_table(full, cfg)}</div></div>
 <details><summary>What the cleaning removed</summary>{log_html}</details>
 {''.join(blocks)}
+<script>
+// On phones a finger drag should scroll the page, not zoom the chart; zoom with the toolbar or pinch.
+window.addEventListener('load', function () {{
+  if (window.innerWidth >= 800) return;
+  document.querySelectorAll('.js-plotly-plot').forEach(function (gd) {{
+    var t = (gd.layout.title && gd.layout.title.text) || '';
+    Plotly.relayout(gd, {{dragmode: false, 'legend.font.size': 10, 'title.font.size': 14,
+                         'title.text': t.replace(/ *[(·].*$/, ''), 'margin.l': 45, 'margin.r': 10}});
+    gd.data.forEach(function (tr, i) {{ if (tr.type === 'contour') Plotly.restyle(gd, {{'colorbar.thickness': 10}}, [i]); }});
+  }});
+}});
+</script>
 </body></html>"""
     REPORTS.mkdir(exist_ok=True)
     latest = REPORTS / "latest.html"
